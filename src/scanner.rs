@@ -9,11 +9,11 @@ impl Scanner {
         }
     }
 
-    pub fn hasNextLine(&mut self) -> bool {
+    pub fn has_next_line(&mut self) -> bool {
         !self.input_stream.fill_buf().unwrap().is_empty()
     }
 
-    pub fn nextLine(&mut self) -> String {
+    pub fn next_line(&mut self) -> String {
         let mut line = String::new();
         self.input_stream.read_line(&mut line).unwrap();
         line
