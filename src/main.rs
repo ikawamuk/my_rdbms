@@ -3,6 +3,7 @@ mod scanner;
 mod parser;
 mod page;
 mod disk_manager;
+mod record;
 
 use std::path::PathBuf;
 

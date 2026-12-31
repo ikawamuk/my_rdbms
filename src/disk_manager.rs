@@ -20,6 +20,11 @@ impl DiskManager {
         })
     }
 
+    pub fn get_page_count(&self) -> std::io::Result<u64> {
+        let file_size = self.file.metadata()?.len();
+        Ok(file_size.div_ceil(Page::PAGE_SIZE as u64))
+    }
+
     pub fn read_page(&mut self, page_no: u64) -> std::io::Result<Page> {
         let mut bytes = [0u8; Page::PAGE_SIZE];
         self.file.seek(SeekFrom::Start(page_no * Page::PAGE_SIZE as u64))?;

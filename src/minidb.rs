@@ -1,3 +1,4 @@
+use crate::record::Record;
 use crate::scanner::Scanner;
 use crate::parser::SimpleParser;
 use crate::disk_manager::DiskManager;
@@ -5,6 +6,7 @@ use crate::page::Page;
 
 use std::io::Write;
 use std::collections::hash_map::Entry;
+use std::println;
 
 
 pub struct MiniDBBuilder {
@@ -31,13 +33,13 @@ impl MiniDBBuilder {
             parser: SimpleParser::new(),
             disk_manager: DiskManager::new(&self.path)?
         };
-        db.init();
+        db.init()?;
         Ok(db)
     }
 }
 
 pub struct MiniDB {
-    db: std::collections::HashMap<u64, String>,
+    db: std::collections::HashMap<String, String>,
     scanner: Scanner,
     parser: SimpleParser,
     disk_manager: DiskManager,
@@ -48,45 +50,42 @@ impl MiniDB {
         MiniDBBuilder::new()
     }
 
-    fn init(&mut self) {
-        self.load_from_file();
+    fn init(&mut self) -> std::io::Result<()> {
+        self.load_from_file()?;
         println!("Welcome to minindb!");
+        Ok(())
     }
 
-    fn load_from_file(&mut self) {
-        let page = match self.disk_manager.read_page(0) {
-            Ok(page) => page,
-            Err(e) => {
-                eprintln!("Failed to load database: {}", e);
-                return ;
+    fn load_from_file(&mut self) -> std::io::Result<()> {
+        if self.disk_manager.get_page_count()? == 0 {
+            return Ok(());
+        }
+        let page = self.disk_manager.read_page(0)?;
+        let mut buffer: &[u8] = page.get_data();
+        let mut records = Vec::new();
+        while !buffer.is_empty() {
+            if buffer.starts_with(&[0u8, 0u8]) {
+                break ;
             }
-        };
-        let content = match std::str::from_utf8(page.get_data()) {
-            Ok(content) => content.trim_end_matches('\0'),
-            Err(e) => {
-                eprintln!("Invalid UTF-8: {}", e);
-                return;
-            }
-        };
-
-        self.db = content.lines()
-            .filter_map(|line| {
-                let (key, value) = line.split_once(", ")?;
-                let id = key.parse::<u64>().ok()?;
-                Some((id, value.to_string()))
-            })
+            records.push(Record::deserialize(&mut buffer)?);
+        }
+        self.db = records.into_iter()
+            .map(|record| (record.key, record.value))
             .collect();
-        println!("Loaded records from file.");
-    }
+            println!("Loaded records from file.");
+            Ok(())
+        }
 
     fn save_to_file(&mut self) {
-        let lines: Vec<String> = self.db.iter()
-            .map(|(key, value)| format!("{}, {}", key, value))
+        let records: Vec<Record> = self.db.iter()
+            .map(|(key, value)| Record::new(key.clone(), value.clone()))
             .collect();
-        let content = lines.join("\n") + "\n";
-        let mut data = [0u8; Page::PAGE_SIZE];
-        data[..content.len()].copy_from_slice(content.as_bytes());
-        let page = Page::new(data);
+        let data: Vec<u8> = records.iter()
+            .flat_map(Record::serialize)
+            .collect();
+        let mut page_data = [0u8; Page::PAGE_SIZE];
+        page_data[..data.len()].copy_from_slice(&data);
+        let page = Page::new(page_data);
         if let Err(e) = self.disk_manager.write_page(0, &page) {
             eprintln!("Failed to save database: {}", e);
         }
@@ -119,16 +118,16 @@ impl MiniDB {
     }
 
     fn insert(&mut self, key: &str, value: &str) {
-        let id: u64 = match self.parser.parse_key(key) {
-            Ok(id) => id,
+        let key: String = match self.parser.parse_key(key) {
+            Ok(_) => key.to_string(),
             Err(e) => {
                 eprintln!("{}", e);
                 return ;
             }
         };
-        match self.db.entry(id) {
+        match self.db.entry(key.clone()) {
             Entry::Occupied(_) => {
-                eprintln!("Key already exists: {}", id);
+                eprintln!("Key already exists: {}", key);
             },
             Entry::Vacant(entry) => {
                 entry.insert(value.to_string());
@@ -140,35 +139,35 @@ impl MiniDB {
 
     fn select_all(&self) {
         let mut entries: Vec<_> = self.db.iter().collect();
-        entries.sort_by_key(|(key, _)| **key);
+        entries.sort_by_key(|(key, _)| *key);
         for (key, value) in entries {
             println!("({}, {})", key, value);
         }
     }
 
     fn select(&self, key: &str) {
-        let id: u64 = match self.parser.parse_key(key) {
-            Ok(id) => id,
+        let key: String = match self.parser.parse_key(key) {
+            Ok(_) => key.to_string(),
             Err(e) => {
                 eprintln!("{}", e);
                 return ;
             }
         };
-        match self.db.get(&id) {
-            Some(value) => println!("({}, {})", id, value),
+        match self.db.get(&key) {
+            Some(value) => println!("({}, {})", key, value),
             None => eprintln!("Record not found."),
         }
     }
 
     fn update(&mut self, key: &str, value: &str) {
-        let id: u64 = match self.parser.parse_key(key) {
-            Ok(id) => id,
+        let key: String = match self.parser.parse_key(key) {
+            Ok(_) => key.to_string(),
             Err(e) => {
                 eprintln!("{}", e);
                 return ;
             }
         };
-        match self.db.get_mut(&id) {
+        match self.db.get_mut(&key) {
             Some(v) => {
                 *v = value.to_string();
                 self.save_to_file();
@@ -179,14 +178,14 @@ impl MiniDB {
     }
 
     fn delete(&mut self, key: &str) {
-        let id: u64 = match self.parser.parse_key(key) {
-            Ok(id) => id,
+        let key: String = match self.parser.parse_key(key) {
+            Ok(_) => key.to_string(),
             Err(e) => {
                 eprintln!("{}", e);
                 return ;
             }
         };
-         match self.db.remove(&id) {
+        match self.db.remove(&key) {
             Some(_) => {
                 self.save_to_file();
                 println!("Deleted and saved to disk.")
@@ -194,5 +193,4 @@ impl MiniDB {
             None => eprintln!("Record not found."),
         }
     }
-
 }
