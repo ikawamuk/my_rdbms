@@ -1,6 +1,8 @@
 mod minidb;
 mod scanner;
 mod parser;
+mod page;
+mod disk_manager;
 
 use std::path::PathBuf;
 

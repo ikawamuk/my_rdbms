@@ -1,5 +1,7 @@
 use crate::scanner::Scanner;
 use crate::parser::SimpleParser;
+use crate::disk_manager::DiskManager;
+use crate::page::Page;
 
 use std::io::Write;
 use std::collections::hash_map::Entry;
@@ -27,9 +29,9 @@ impl MiniDBBuilder {
             db: std::collections::HashMap::new(),
             scanner: Scanner::new(Box::new(std::io::stdin().lock())),
             parser: SimpleParser::new(),
-            path: self.path,
+            disk_manager: DiskManager::new(&self.path)?
         };
-        db.init()?;
+        db.init();
         Ok(db)
     }
 }
@@ -38,7 +40,7 @@ pub struct MiniDB {
     db: std::collections::HashMap<u64, String>,
     scanner: Scanner,
     parser: SimpleParser,
-    path: std::path::PathBuf,
+    disk_manager: DiskManager,
 }
 
 impl MiniDB {
@@ -46,28 +48,30 @@ impl MiniDB {
         MiniDBBuilder::new()
     }
 
-    fn init(&mut self) -> std::io::Result<()> {
-        if let Some(parent) = self.path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-         if self.path.exists() {
-            self.load_from_file();
-        }
+    fn init(&mut self) {
+        self.load_from_file();
         println!("Welcome to minindb!");
-        Ok(())
     }
 
     fn load_from_file(&mut self) {
-        let content = match std::fs::read_to_string(&self.path) {
-            Ok(content) => content,
+        let page = match self.disk_manager.read_page(0) {
+            Ok(page) => page,
             Err(e) => {
                 eprintln!("Failed to load database: {}", e);
                 return ;
             }
         };
+        let content = match std::str::from_utf8(page.get_data()) {
+            Ok(content) => content.trim_end_matches('\0'),
+            Err(e) => {
+                eprintln!("Invalid UTF-8: {}", e);
+                return;
+            }
+        };
+
         self.db = content.lines()
             .filter_map(|line| {
-                let (key, value) = line.split_once(',')?;
+                let (key, value) = line.split_once(", ")?;
                 let id = key.parse::<u64>().ok()?;
                 Some((id, value.to_string()))
             })
@@ -75,11 +79,15 @@ impl MiniDB {
         println!("Loaded records from file.");
     }
 
-    fn save_to_file(&self) {
+    fn save_to_file(&mut self) {
         let lines: Vec<String> = self.db.iter()
             .map(|(key, value)| format!("{}, {}", key, value))
             .collect();
-        if let Err(e) = std::fs::write(&self.path, lines.join("\n") + "\n") {
+        let content = lines.join("\n") + "\n";
+        let mut data = [0u8; Page::PAGE_SIZE];
+        data[..content.len()].copy_from_slice(content.as_bytes());
+        let page = Page::new(data);
+        if let Err(e) = self.disk_manager.write_page(0, &page) {
             eprintln!("Failed to save database: {}", e);
         }
     }
