@@ -5,7 +5,6 @@ use crate::disk_manager::DiskManager;
 use crate::page::Page;
 
 use std::io::Write;
-use std::collections::hash_map::Entry;
 use std::println;
 
 
@@ -28,7 +27,7 @@ impl MiniDBBuilder {
 
     pub fn build(self) -> std::io::Result<MiniDB> {
         let mut db = MiniDB {
-            db: std::collections::HashMap::new(),
+            page: Page::new(),
             scanner: Scanner::new(Box::new(std::io::stdin().lock())),
             parser: SimpleParser::new(),
             disk_manager: DiskManager::new(&self.path)?
@@ -39,7 +38,7 @@ impl MiniDBBuilder {
 }
 
 pub struct MiniDB {
-    db: std::collections::HashMap<String, String>,
+    page: Page,
     scanner: Scanner,
     parser: SimpleParser,
     disk_manager: DiskManager,
@@ -60,33 +59,12 @@ impl MiniDB {
         if self.disk_manager.get_page_count()? == 0 {
             return Ok(());
         }
-        let page = self.disk_manager.read_page(0)?;
-        let mut buffer: &[u8] = page.get_data();
-        let mut records = Vec::new();
-        while !buffer.is_empty() {
-            if buffer.starts_with(&[0u8, 0u8]) {
-                break ;
-            }
-            records.push(Record::deserialize(&mut buffer)?);
-        }
-        self.db = records.into_iter()
-            .map(|record| (record.key, record.value))
-            .collect();
-            println!("Loaded records from file.");
-            Ok(())
-        }
+        self.page = self.disk_manager.read_page(0)?;
+        Ok(())
+    }
 
     fn save_to_file(&mut self) {
-        let records: Vec<Record> = self.db.iter()
-            .map(|(key, value)| Record::new(key.clone(), value.clone()))
-            .collect();
-        let data: Vec<u8> = records.iter()
-            .flat_map(Record::serialize)
-            .collect();
-        let mut page_data = [0u8; Page::PAGE_SIZE];
-        page_data[..data.len()].copy_from_slice(&data);
-        let page = Page::new(page_data);
-        if let Err(e) = self.disk_manager.write_page(0, &page) {
+        if let Err(e) = self.disk_manager.write_page(0, &self.page) {
             eprintln!("Failed to save database: {}", e);
         }
     }
@@ -108,9 +86,9 @@ impl MiniDB {
                 "" => continue,
                 "insert" if tokens.len() == 3 => { self.insert(&tokens[1], &tokens[2]) }
                 "select" if tokens.len() == 1 => { self.select_all() }
-                "select" if tokens.len() == 2 => { self.select(&tokens[1]) }
+                "select" if tokens.len() == 2 => { self.select(&tokens[1]); }
                 "update" if tokens.len() == 3 => { self.update(&tokens[1], &tokens[2]) }
-                "delete" if tokens.len() == 2 => { self.delete(&tokens[1]) }
+                "delete" if tokens.len() == 2 => { self.delete(&tokens[1]); }
                 "exit" => { println!("Bye!"); break ; }
                 _ => println!("Invalid command"),
             }
@@ -125,72 +103,83 @@ impl MiniDB {
                 return ;
             }
         };
-        match self.db.entry(key.clone()) {
-            Entry::Occupied(_) => {
-                eprintln!("Key already exists: {}", key);
-            },
-            Entry::Vacant(entry) => {
-                entry.insert(value.to_string());
-                self.save_to_file();
-                println!("Inserted and saved to disk.")
-            }
-        }
+        let record: Record = Record::new(key, value.to_string());
+        self.page.insert_record(record);
+        self.save_to_file();
     }
 
     fn select_all(&self) {
-        let mut entries: Vec<_> = self.db.iter().collect();
-        entries.sort_by_key(|(key, _)| *key);
-        for (key, value) in entries {
-            println!("({}, {})", key, value);
-        }
-    }
-
-    fn select(&self, key: &str) {
-        let key: String = match self.parser.parse_key(key) {
-            Ok(_) => key.to_string(),
+        // let page_count = self.disk_manager.get_page_count()?;
+        let page: Page = match self.disk_manager.read_page(0) {
+            Ok(page) => page,
             Err(e) => {
                 eprintln!("{}", e);
                 return ;
             }
         };
-        match self.db.get(&key) {
-            Some(value) => println!("({}, {})", key, value),
-            None => eprintln!("Record not found."),
+        let lp_count = page.get_line_pointer_count();
+        for i in 0..lp_count {
+            let record = match page.get_record(i as u64) {
+                Ok(record) => record,
+                Err(e) => {
+                    eprintln!("{}", e);
+                    return;
+                }
+            };
+            println!("({}, {})", record.key, record.value);
         }
+    }
+
+    fn select(&self, key: &str) -> Option<()> {
+        let key: String = match self.parser.parse_key(key) {
+            Ok(_) => key.to_string(),
+            Err(e) => {
+                eprintln!("{}", e);
+                return None;
+            }
+        };
+        let page: Page = self.disk_manager.read_page(0).ok()?;
+        let lp_count: usize = page.get_line_pointer_count();
+        for i in 0..lp_count {
+            let record: Record = page.get_record(i as u64).ok()?;
+            if record.key == key {
+                println!("({}, {})", record.key, record.value);
+                return Some(());
+            }
+        }
+        None
     }
 
     fn update(&mut self, key: &str, value: &str) {
-        let key: String = match self.parser.parse_key(key) {
-            Ok(_) => key.to_string(),
+        let mut page: Page = match self.disk_manager.read_page(0) {
+            Ok(page) => page,
             Err(e) => {
                 eprintln!("{}", e);
                 return ;
             }
         };
-        match self.db.get_mut(&key) {
-            Some(v) => {
-                *v = value.to_string();
-                self.save_to_file();
-                println!("Updated and saved to disk.")
-            },
-            None => eprintln!("Record not found."),
-        }
+        page.update_record(0, Record::new(key.to_string(), value.to_string()));
+        self.save_to_file();
     }
 
-    fn delete(&mut self, key: &str) {
+    fn delete(&mut self, key: &str) -> Option<()> {
         let key: String = match self.parser.parse_key(key) {
             Ok(_) => key.to_string(),
             Err(e) => {
                 eprintln!("{}", e);
-                return ;
+                return None;
             }
         };
-        match self.db.remove(&key) {
-            Some(_) => {
-                self.save_to_file();
-                println!("Deleted and saved to disk.")
-            },
-            None => eprintln!("Record not found."),
+        let mut page: Page = self.disk_manager.read_page(0).ok()?;
+        let lp_count: usize = page.get_line_pointer_count();
+        for i in 0..lp_count {
+            let record: Record = page.get_record(i as u64).ok()?;
+            if record.key == key {
+                page.delete_record(i as u64);
+                return Some(());
+            }
         }
+        self.save_to_file();
+        Some(())
     }
 }

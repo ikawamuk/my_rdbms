@@ -1,6 +1,5 @@
 use std::io::{Read};
 
-
 pub struct Record {
     pub(crate) key: String,
     pub(crate) value: String

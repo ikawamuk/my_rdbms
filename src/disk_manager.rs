@@ -25,11 +25,13 @@ impl DiskManager {
         Ok(file_size.div_ceil(Page::PAGE_SIZE as u64))
     }
 
-    pub fn read_page(&mut self, page_no: u64) -> std::io::Result<Page> {
+    pub fn read_page(&self, page_no: u64) -> std::io::Result<Page> {
         let mut bytes = [0u8; Page::PAGE_SIZE];
-        self.file.seek(SeekFrom::Start(page_no * Page::PAGE_SIZE as u64))?;
-        self.file.read_exact(&mut bytes)?;
-        Ok(Page::new(bytes))
+        let mut file = &self.file;
+        file.seek(SeekFrom::Start(page_no * Page::PAGE_SIZE as u64))?;
+        file.read_exact(&mut bytes)?;
+        let page = Page::from_data(bytes);
+        Ok(page)
     }
 
     pub fn write_page(&mut self, page_no: u64, page: &Page) -> std::io::Result<()>{
